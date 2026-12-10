@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Zoom to grid</title>
+<meta name="claude:search" content="Wireframe interactivo: una foto a pantalla completa que, al hacer scroll, se encoge hasta la celda central de una matriz infinita de 80 productos representados como cuadrados negros. La matriz se arrastra, se mueve con la rueda y tiene zoom y vista lista.">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE: wireframe, neutro, solo la interacción
+   IDEA: la foto del hero es la primera pieza de una matriz infinita de productos
+   PICTURE: la foto a sangre que se encoge a su celda; productos como cuadrados negros
+   COLOUR and TYPE: blanco roto, negro; Plex Mono solo en los controles
+   LAYOUT: hero a pantalla completa; matriz 9x9 que se repite sin fin, controles en los bordes */
+:root{--bg:#f4f4f2;--ink:#111;--line:#d6d6d2}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:12px/1.4 "IBM Plex Mono",ui-monospace,monospace;overflow:hidden;overscroll-behavior:none}
+button{font:inherit;color:inherit;cursor:pointer}
+#mx{position:fixed;inset:0;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}
+#mx.drag{cursor:grabbing}
+.t{position:absolute;left:0;top:0;will-change:transform}
+.t .in{position:absolute;inset:0;background:#111;overflow:hidden;opacity:0;transform:scale(.86);transition:opacity .6s ease,transform .8s cubic-bezier(.2,.7,.2,1)}
+body.on .t .in{opacity:1;transform:none}
+.t img,#ov img{display:block;width:100%;height:100%;object-fit:cover;object-position:50% 22%;pointer-events:none}
+.t.hero .in{transition:none;opacity:0;transform:none}
+body.landed .t.hero .in{opacity:1}
+#ov{position:fixed;left:0;top:0;width:100vw;height:100vh;z-index:5;overflow:hidden;background:#7a3a1f}
+#ov.anim{transition:left 1.15s cubic-bezier(.75,0,.2,1),top 1.15s cubic-bezier(.75,0,.2,1),width 1.15s cubic-bezier(.75,0,.2,1),height 1.15s cubic-bezier(.75,0,.2,1)}
+.ui{position:fixed;z-index:4;transition:opacity .4s .5s,transform .4s .5s}
+body:not(.on) .ui{opacity:0;pointer-events:none;transform:translateY(6px);transition-delay:0s}
+.pill{background:#fff;border:1px solid var(--line);min-height:36px;padding:0 12px;display:inline-flex;align-items:center;gap:8px}
+.tog{top:16px;left:16px;display:flex;gap:6px}
+.tog button[aria-pressed=true]{background:var(--ink);color:#fff;border-color:var(--ink)}
+.tr{top:16px;right:16px}
+.sq{width:40px;justify-content:center;padding:0;font-size:16px}
+.bar{bottom:16px;left:50%;translate:-50% 0}
+.zoom{bottom:16px;right:16px;display:flex;gap:6px}
+.hint{position:fixed;z-index:4;left:50%;top:50%;translate:-50% calc(-50% + var(--hy,0px));pointer-events:none;transition:opacity .5s}
+.hint.gone,body:not(.on) .hint,body.lv .hint{opacity:0}
+.list{position:fixed;inset:0;z-index:3;background:var(--bg);overflow-y:auto;padding:72px max(3vw,16px) 80px;display:none}
+body.lv .list{display:block}
+.lg{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(140px,40vw),1fr));gap:12px}
+.lg div{aspect-ratio:1;background:#111}
+.lg div:first-child{background:url(hero.jpg) 50% 22%/cover}
+:focus-visible{outline:2px solid #e2622b;outline-offset:2px}
+@media(max-width:600px){.zoom{display:none}}
+@media(prefers-reduced-motion:reduce){#ov.anim,.t .in{transition-duration:.01s!important}}
+</style>
+</head>
+<body class="hero">
+
+<div id="mx" aria-label="Matriz de productos"></div>
+<div class="list" aria-label="Vista lista"><div class="lg" id="lg"></div></div>
+<div id="ov"><img src="hero.jpg" alt="Foto de campaña"></div>
+
+<div class="ui tog" role="group" aria-label="Vista"><button class="pill" id="vd" aria-pressed="true">Vista descubrimiento</button><button class="pill" id="vl" aria-pressed="false">Vista lista</button></div>
+<div class="ui tr"><button class="pill sq" id="close" aria-label="Volver al hero">✕</button></div>
+<div class="ui bar"><span class="pill">[80] productos</span></div>
+<div class="ui zoom"><button class="pill sq" id="zo" aria-label="Alejar">−</button><button class="pill sq" id="zi" aria-label="Acercar">+</button></div>
+<div class="hint pill" id="hint">✥ Arrastra la matriz para explorar</div>
+
+<script>
+{
+// 9 x 9 = 81 celdas: la foto en el centro + 80 productos
+const NC=9,NR=9,HC=4,HR=4;
+const mx=document.getElementById('mx'),tiles=[];
+for(let r=0;r<NR;r++)for(let c=0;c<NC;c++){
+ const el=document.createElement('div');el.className='t';
+ const hero=c===HC&&r===HR;
+ if(hero){el.classList.add('hero');el.innerHTML='<div class="in"><img src="hero.jpg" alt=""></div>'}
+ else el.innerHTML='<div class="in"></div>';
+ mx.appendChild(el);tiles.push({el,c,r});
+}
+const heroT=tiles.find(t=>t.el.classList.contains('hero'));
+document.getElementById('lg').innerHTML='<div></div>'.repeat(81);
+
+let camX=HC,camY=HR,vx=0,vy=0,z=1,zt=1,state='hero',lastW=0,dragging=false;
+const B=document.body,ov=document.getElementById('ov'),hint=document.getElementById('hint');
+const dims=()=>{const vw=innerWidth,vh=innerHeight,base=Math.min(220,Math.max(120,vw/6));const min=Math.max(vw,vh)/(NC-2.4);const px=Math.max(min,base*z),w=px*.84;return{vw,vh,px,w}};
+const wrap=(d,n)=>d-n*Math.round(d/n);
+function render(){
+ const D=dims();
+ if(D.w!==lastW){for(const t of tiles){t.el.style.width=t.el.style.height=D.w+'px'}lastW=D.w}
+ for(const t of tiles){const dx=wrap(t.c-camX,NC),dy=wrap(t.r-camY,NR);t.el.style.transform=`translate3d(${(D.vw/2+dx*D.px-D.w/2).toFixed(1)}px,${(D.vh/2+dy*D.px-D.w/2).toFixed(1)}px,0)`}
+ hint.style.setProperty('--hy',(D.w/2+30)+'px');
+}
+function loop(){
+ if(state!=='hero'){
+  if(!dragging){camX+=vx;camY+=vy;vx*=.92;vy*=.92;if(Math.abs(vx)<1e-4)vx=0;if(Math.abs(vy)<1e-4)vy=0}
+  z+=(zt-z)*.16;render();
+ }
+ requestAnimationFrame(loop);
+}
+render();requestAnimationFrame(loop);
+
+const setRect=(l,t,w,h)=>{ov.style.left=l+'px';ov.style.top=t+'px';ov.style.width=w+'px';ov.style.height=h+'px'};
+let hintT;
+function enter(){
+ if(state!=='hero')return;state='anim';camX=HC;camY=HR;vx=vy=0;z=zt=1;lastW=0;render();
+ const D=dims();
+ for(const t of tiles){const d=Math.hypot(wrap(t.c-HC,NC),wrap(t.r-HR,NR));t.el.querySelector('.in').style.transitionDelay=(.55+d*.07).toFixed(2)+'s'}
+ B.classList.remove('hero');ov.classList.add('anim');
+ requestAnimationFrame(()=>{B.classList.add('on');setRect(D.vw/2-D.w/2,D.vh/2-D.w/2,D.w,D.w)});
+ setTimeout(()=>{B.classList.add('landed');ov.style.display='none';ov.classList.remove('anim');state='grid';hint.classList.remove('gone');clearTimeout(hintT);hintT=setTimeout(()=>hint.classList.add('gone'),4000)},1200);
+}
+function leave(){
+ if(state!=='grid')return;state='anim';setView(false);
+ const r=heroT.el.getBoundingClientRect();
+ ov.classList.remove('anim');setRect(r.left,r.top,r.width,r.height);ov.style.display='block';B.classList.remove('landed');
+ for(const t of tiles)t.el.querySelector('.in').style.transitionDelay='0s';
+ void ov.offsetWidth;ov.classList.add('anim');B.classList.remove('on');
+ requestAnimationFrame(()=>setRect(0,0,innerWidth,innerHeight));
+ setTimeout(()=>{ov.classList.remove('anim');ov.style.width='100vw';ov.style.height='100vh';B.classList.add('hero');state='hero'},1200);
+}
+// entrar: rueda, swipe, teclado o clic en la foto
+let ty0=null;
+addEventListener('wheel',e=>{
+ if(state==='hero'){if(e.deltaY>3)enter();return}
+ if(state!=='grid'||B.classList.contains('lv'))return;
+ e.preventDefault();const D=dims();
+ if(e.ctrlKey){zt=Math.min(1.6,Math.max(.6,zt*(e.deltaY>0?.95:1.05)));return}
+ camX+=(e.shiftKey?e.deltaY:e.deltaX)/D.px;camY+=(e.shiftKey?0:e.deltaY)/D.px;vx=vy=0;hint.classList.add('gone');
+},{passive:false});
+addEventListener('touchstart',e=>{ty0=e.touches[0].clientY},{passive:true});
+addEventListener('touchmove',e=>{if(state==='hero'&&ty0!==null&&ty0-e.touches[0].clientY>30){ty0=null;enter()}},{passive:true});
+ov.addEventListener('click',enter);
+addEventListener('keydown',e=>{
+ if(state==='hero'&&['ArrowDown','PageDown',' ','Enter'].includes(e.key)){e.preventDefault();enter();return}
+ if(state!=='grid')return;
+ if(e.key==='Escape'){leave();return}
+ if(B.classList.contains('lv'))return;
+ const m={ArrowLeft:[-.5,0],ArrowRight:[.5,0],ArrowUp:[0,-.5],ArrowDown:[0,.5]}[e.key];if(m){e.preventDefault();vx=m[0]*.16;vy=m[1]*.16;hint.classList.add('gone')}
+});
+// arrastre con inercia
+let moved=0,px0,py0,lx,ly,lt;
+mx.addEventListener('pointerdown',e=>{if(state!=='grid')return;dragging=true;moved=0;px0=lx=e.clientX;py0=ly=e.clientY;lt=performance.now();vx=vy=0;mx.setPointerCapture(e.pointerId);mx.classList.add('drag')});
+mx.addEventListener('pointermove',e=>{if(!dragging)return;const D=dims(),dx=e.clientX-lx,dy=e.clientY-ly,now=performance.now(),dt=Math.max(1,now-lt);camX-=dx/D.px;camY-=dy/D.px;vx=-dx/D.px*(16/dt);vy=-dy/D.px*(16/dt);lx=e.clientX;ly=e.clientY;lt=now;moved=Math.max(moved,Math.hypot(e.clientX-px0,e.clientY-py0));if(moved>6)hint.classList.add('gone')});
+const up=()=>{if(!dragging)return;dragging=false;mx.classList.remove('drag');if(performance.now()-lt>80)vx=vy=0};
+mx.addEventListener('pointerup',up);mx.addEventListener('pointercancel',up);
+// zoom, cerrar, vistas
+const zoomBy=f=>{zt=Math.min(1.6,Math.max(.6,zt*f))};
+document.getElementById('zi').onclick=()=>zoomBy(1.25);document.getElementById('zo').onclick=()=>zoomBy(.8);
+document.getElementById('close').onclick=leave;
+const vd=document.getElementById('vd'),vl=document.getElementById('vl');
+function setView(list){B.classList.toggle('lv',list);vd.setAttribute('aria-pressed',!list);vl.setAttribute('aria-pressed',list)}
+vd.onclick=()=>setView(false);vl.onclick=()=>setView(true);
+addEventListener('resize',()=>{lastW=0;if(state==='hero'){ov.style.width='100vw';ov.style.height='100vh'}else render()});
+}
+</script>
+</body>
+</html>
